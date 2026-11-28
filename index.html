@@ -33,6 +33,7 @@ html,body{margin:0;background-color:var(--paper);color:var(--ink);
   background-image:radial-gradient(var(--dot) 1px,transparent 1.2px);background-size:6px 6px;
   font-family:"Zen Kaku Gothic New",system-ui,-apple-system,"Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif;
   -webkit-text-size-adjust:100%}
+html{overscroll-behavior-y:none} /* ブラウザの引っぱり更新を止め、アプリの「引っぱって更新」を使う */
 body{min-height:100dvh}
 .serif,h1,.big,.q,.answer,.timer,.logo,.btn,.kn{font-family:"Noto Serif JP","Hiragino Mincho ProN","Yu Mincho",serif}
 .wrap{max-width:520px;margin:0 auto;padding:18px 16px calc(28px + env(safe-area-inset-bottom))}
@@ -2200,6 +2201,107 @@ function resetSheet(){
     location.reload();
   };
 }
+
+/* ---------- 戻る（端末の「戻る」・2026-11-29） ----------
+   戻る（2026-11-29 本人「スマホの『戻る』と『更新』の操作を設定して」）：画面が変わるたびに履歴を1つ積み、「戻る」で1つ前の画面へ。
+   トップで押すと普通に閉じる。前に通った画面へ行くとき（「もどる」「トップへ」など）は、積まずにそこまで履歴をさかのぼる。
+   稽古・模試の途中（R がある間）は1つの画面として扱い、「戻る」は中断するか聞く（キャンセル＝そのまま続ける）。
+   下の窓（.sheet）・字の拡大（.zoom）も開くと履歴を1つ積み、「戻る」で閉じる（トップで開いた窓も、戻るで閉じてからアプリを閉じる） */
+let navStack = [], navCur = null, navDepth = 0, navLast = null, navSkip = false, navDrawing = false, navSheet = false;   // navStack[d]＝d番目の画面 {key, draw}／navSheet＝窓の分を積んでいる
+function navCommit(key, draw){
+  const d = navCur ? navCur.d : 0, bd = d + (navSheet ? 1 : 0), RUN = ['run', 'result'];   // bd＝窓の分も入れた、いまの履歴の位置
+  let i = -1; navSheet = false;
+  if(!navCur || key === 'home') i = 0;
+  else if(navCur.jk === key || (RUN.includes(navCur.jk) && RUN.includes(key))) i = d;   // 同じ画面の描き直し・稽古→結果→もう一度 は置き換え
+  else for(let k = d - 1; k >= 0; k--) if(navStack[k].key === key){ i = k; break; }   // 前に通った画面
+  if(i < 0){ navCur = {jk:key, d:d + 1}; navStack.length = d + 1; navStack.push({key, draw}); bd > d ? history.replaceState(navCur, '') : history.pushState(navCur, ''); return; }   // 窓から次の画面へ＝窓の分と置き換え
+  navStack.length = i; navStack.push({key, draw}); navCur = {jk:key, d:i};
+  if(bd > i){ navSkip = true; history.go(i - bd); }   // さかのぼる（着いたら popstate で書き換える）
+  else if(!navSkip) history.replaceState(navCur, '');
+}
+function navWrap(key, fn){
+  return function(...a){
+    if(navDrawing) return fn(...a);   // 「戻る」で描き直しているときは積まない
+    navDepth++; navLast = {key, draw: () => fn(...a)};   // 中で別の画面へ移ったら（トップ→目標など）、最後に出した画面を積む
+    try{ return fn(...a); } finally { if(!--navDepth) navCommit(navLast.key, navLast.draw); }
+  };
+}
+/* 窓が開いた・閉じたとき（body の子が変わるたびに見る）：開いたら履歴を1つ積み、ボタンで閉じたら積んだ分を戻す。引っぱって更新も止める */
+function navSheetSync(){
+  const open = !!document.querySelector('.sheet, .zoom');
+  document.body.toggleAttribute('data-noptr', open);   // 引っぱって更新（2026-11-29）：窓の中のスクロールで誤って更新しない
+  if(navSkip || !navCur) return;   // さかのぼっている途中は、着いてから
+  if(open && !navSheet){ navSheet = true; history.pushState({jk:navCur.jk, d:navCur.d + 1, sh:1}, ''); }
+  else if(!open && navSheet){ navSheet = false; navSkip = true; history.back(); }
+}
+new MutationObserver(navSheetSync).observe(document.body, {childList:true});
+home = navWrap('home', home); goalScreen = navWrap('goal', goalScreen); narrowScreen = navWrap('narrow', narrowScreen);
+narrowList = navWrap('narrowList', narrowList); trial = navWrap('trial', trial); welcome = navWrap('welcome', welcome);
+laterBack = navWrap('laterBack', laterBack); mockChoose = navWrap('mock', mockChoose); cardMenu = navWrap('cards', cardMenu);
+cardView = navWrap('cardView', cardView); manual = navWrap('manual', manual); zukan = navWrap('zukan', zukan);
+result = navWrap('result', result); startTrain = navWrap('run', startTrain); startMock = navWrap('run', startMock);
+if(history.state && history.state.jk && history.state.d > 0){ navSkip = true; history.go(-history.state.d); }   // 再読み込みしたとき：最初の履歴まで戻す
+addEventListener('popstate', e => {
+  if(navSkip){ navSkip = false; history.replaceState(navCur, ''); navSheetSync(); return; }   // 自分でさかのぼったとき（画面はもう出ている）
+  const s = e.state && e.state.jk ? e.state : {jk:'home', d:0};
+  const ov = document.querySelectorAll('.sheet, .zoom');
+  if(ov.length){ const had = navSheet; navSheet = false; ov.forEach(x => x.remove()); if(!had) history.pushState(navCur, ''); return; }   // 窓を閉じるだけ
+  if(R){
+    if(!R.pausedAt && !confirm(R.mode === 'mock' ? '本番模試を中断しますか？' : '稽古を中断しますか？')){ history.pushState(navCur, ''); return; }
+    navCur = {jk:s.jk, d:s.d}; navStack.length = Math.min(navStack.length, s.d + 1);
+    if(R.total > 0) return result(true);   // 「やめる」と同じ：ここまでの結果を出す（答えた記録はもう残っている）
+    stopTimer(); R = null;
+  }
+  const f = s.d > 0 && navStack[s.d];
+  navCur = {jk: f ? f.key : 'home', d: f ? s.d : 0}; navStack.length = Math.min(navStack.length, navCur.d + 1);
+  navDrawing = true; window.scrollTo(0, 0);
+  try{ f ? f.draw() : home(); } finally { navDrawing = false; }
+  if(!f) navStack[0] = {key:'home', draw: home};
+});
+
+/* ---------- 引っぱって更新（2026-11-29）＝アプリの新しい版があれば入れ替える ----------
+   稽古・模試の途中と、覚える語を選んでいる途中は先に聞く。下の窓・字の拡大が開いている間は動かない（navSheetSync で body に data-noptr） */
+// 引っぱって更新（2026-11-29 本人「スマホの『戻る』と『更新』の操作を設定して」）
+// いちばん上で指を下へ引くと「離すと更新」→離すと onRefresh()。入力欄の上・2本指・横スワイプでは動かない。
+// ブラウザ自身の引っぱり更新とぶつからないよう、CSSで html { overscroll-behavior-y: none; } にしておく
+function pullToRefresh(onRefresh) {
+  const TH = 80, bar = document.createElement('div');
+  bar.setAttribute('aria-hidden', 'true');
+  bar.style.cssText = 'position:fixed;left:50%;top:0;z-index:9999;transform:translate(-50%,-60px);padding:8px 16px;border-radius:0 0 12px 12px;' +
+    'background:rgba(30,30,30,.86);color:#fff;font:600 13px/1.4 system-ui,sans-serif;letter-spacing:.04em;pointer-events:none;opacity:0;transition:none;' +
+    'padding-top:calc(8px + env(safe-area-inset-top,0px))';
+  document.body.appendChild(bar);
+  let y0 = null, x0 = 0, dy = 0, busy = false;
+  const reset = () => { bar.style.transition = 'transform .2s, opacity .2s'; bar.style.transform = 'translate(-50%,-60px)'; bar.style.opacity = '0'; };
+  addEventListener('touchstart', e => {
+    const t = e.target;
+    y0 = (!busy && e.touches.length === 1 && (document.scrollingElement || document.documentElement).scrollTop <= 0 &&
+      !(t.closest && t.closest('input,textarea,select,[contenteditable],[data-noptr]'))) ? e.touches[0].clientY : null;
+    x0 = e.touches[0].clientX; dy = 0; bar.style.transition = 'none';
+  }, { passive: true });
+  addEventListener('touchmove', e => {
+    if (y0 === null) return;
+    dy = e.touches[0].clientY - y0;
+    if (Math.abs(e.touches[0].clientX - x0) > Math.abs(dy)) { y0 = null; reset(); return; }   // 横に動かしたら引っぱりではない
+    if (dy <= 0) { bar.style.opacity = '0'; return; }
+    bar.textContent = dy > TH ? '↻ 離すと更新' : '↓ 引っぱって更新';
+    bar.style.transform = 'translate(-50%,' + (Math.min(dy, TH + 40) * 0.6 - 60) + 'px)';
+    bar.style.opacity = String(Math.min(1, dy / TH));
+  }, { passive: true });
+  addEventListener('touchend', () => {
+    if (y0 !== null && dy > TH) {
+      busy = true; bar.textContent = '更新しています…';
+      Promise.resolve().then(onRefresh).catch(() => {}).then(() => { busy = false; reset(); });
+    } else reset();
+    y0 = null; dy = 0;
+  });
+}
+pullToRefresh(() => {
+  if(R && !R.pausedAt && !confirm(R.mode === 'mock' ? '本番模試の途中です。更新すると、この模試は消えます。更新しますか？' : '稽古の途中です。更新すると、この回は終わります（答えた記録は残ります）。更新しますか？')) return;
+  if(navCur && navCur.jk === 'narrowList' && !confirm('選んでいる途中の語が消えます。更新しますか？')) return;
+  return Promise.resolve().then(() => navigator.serviceWorker && navigator.serviceWorker.getRegistration())
+    .then(r => r && r.update()).catch(() => {}).then(() => location.reload());
+});
 home();
 </script>
 </body>
