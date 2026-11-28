@@ -2303,6 +2303,11 @@ pullToRefresh(() => {
     .then(r => r && r.update()).catch(() => {}).then(() => location.reload());
 });
 home();
+
+// ネット無しでも開けるように（2026-11-29）。sw.js はあったのに登録が抜けていた。GitHub Pages（https）のときだけ
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
 </script>
 </body>
 </html>
